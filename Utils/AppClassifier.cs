@@ -22,7 +22,7 @@ internal static class AppClassifier
         // 它们经常在前台或随主程序常驻，若不同步忽略，"正在使用"会显示成它们而不是用户真正在用的程序
         "lockapp.exe", "textinputhost.exe", "sihost.exe", "ctfmon.exe",
         "searchapp.exe", "msedgewebview2.exe", "steamwebhelper.exe",
-        "musync.exe",
+        "musync.exe", "musync-compat.exe",
         // 音乐播放器（走音乐同步逻辑，不参与程序同步）
         "cloudmusic.exe", "qqmusic.exe", "lx-music-desktop.exe",
         "kugou.exe", "ttplayer.exe", "ttplayerrebuild.exe",

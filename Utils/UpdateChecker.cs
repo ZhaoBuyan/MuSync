@@ -107,9 +107,10 @@ internal static class UpdateChecker
     }
 
     /// <summary>
-    /// 挑选与当前程序形态一致的更新包：完整版取完整包、lite 版取 lite 包、安装器版取安装器包。
+    /// 挑选与当前程序形态一致的更新包：完整版 / lite / 安装器 / Windows 兼容版各取同类包。
     /// 形态取自编译期标记（与 exe 文件名无关，改名后也能选对）；
     /// lite 缺包时可退回自包含完整版；完整包不降级为依赖运行时的 lite，安装器也不与绿色包互换。
+    /// 兼容版不与普通版互换，避免更新恢复 CET 后再次闪退，或普通版在缺包时静默失去 CET 保护。
     /// </summary>
     public static UpdateAsset? SelectAsset(
         IReadOnlyList<UpdateAsset> assets,
@@ -126,8 +127,8 @@ internal static class UpdateChecker
             a => string.Equals(GetAssetEdition(a.Name), current, StringComparison.Ordinal));
         if (byEdition != null) return byEdition;
 
-        if (current is "setup" or "full") return null;
-        exeAssets.RemoveAll(a => GetAssetEdition(a.Name) == "setup");
+        if (current is "setup" or "full" or "compat") return null;
+        exeAssets.RemoveAll(a => GetAssetEdition(a.Name) is "setup" or "compat");
 
         var exeName = currentExeName ?? Path.GetFileName(Environment.ProcessPath ?? "");
         return exeAssets.FirstOrDefault(
@@ -136,7 +137,7 @@ internal static class UpdateChecker
     }
 
     /// <summary>
-    /// 当前发行形态：full=自包含完整版、lite=框架依赖版。
+    /// 当前发行形态：full=自包含完整版、lite=框架依赖版、setup=安装器版、compat=Windows 兼容版。
     /// 由 csproj 在编译期写入程序集 metadata（MuSyncEdition）；读取失败按完整版处理。
     /// </summary>
     public static string GetCurrentEdition()
@@ -155,26 +156,29 @@ internal static class UpdateChecker
         }
     }
 
-    /// <summary>发行形态展示名（诊断信息用）：完整版 / lite 版 / 安装器版。</summary>
+    /// <summary>发行形态展示名（诊断信息用）。</summary>
     public static string GetCurrentEditionText() => NormalizeEdition(GetCurrentEdition()) switch
     {
         "lite" => Loc.L("lite 版", "Lite"),
         "setup" => Loc.L("安装器版", "Installer"),
+        "compat" => Loc.L("Windows 兼容版（CET 关闭）", "Windows compatibility (CET off)"),
         _ => Loc.L("完整版", "Full")
     };
 
-    /// <summary>把任意形态文本规整为 full / lite / setup 之一（未识别按完整版）。</summary>
+    /// <summary>把任意形态文本规整为 full / lite / setup / compat 之一（未识别按完整版）。</summary>
     internal static string NormalizeEdition(string edition)
     {
+        if (string.Equals(edition, "compat", StringComparison.OrdinalIgnoreCase)) return "compat";
         if (edition.Contains("lite", StringComparison.OrdinalIgnoreCase)) return "lite";
         if (IsSetupEdition(edition)) return "setup";
         return "full";
     }
 
-    /// <summary>按资产名判断所属形态：安装器包（含 setup / installer）&gt; lite 包（含 lite）&gt; 完整包。</summary>
+    /// <summary>按资产名判断所属形态：安装器包 &gt; 兼容包 &gt; lite 包 &gt; 完整包。</summary>
     internal static string GetAssetEdition(string assetName)
     {
         if (IsSetupEdition(assetName)) return "setup";
+        if (assetName.Contains("-compat", StringComparison.OrdinalIgnoreCase)) return "compat";
         if (assetName.Contains("lite", StringComparison.OrdinalIgnoreCase)) return "lite";
         return "full";
     }
