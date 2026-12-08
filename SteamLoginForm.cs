@@ -13,6 +13,7 @@ internal sealed class SteamLoginForm : Form
     private CheckBox _chkRemember;
     private Button _btnLogin;
     private Button _btnCancel;
+    private Button _btnQrLogin;
     private Label _lblStatus;
     private readonly SteamSessionManager _session;
     private bool _isLoginInProgress;
@@ -86,6 +87,12 @@ internal sealed class SteamLoginForm : Form
             DialogResult = DialogResult.None
         };
         _btnLogin.Click += async (s, e) => await PerformLogin();
+        _btnQrLogin = new CueButton
+        {
+            Text = Loc.L("扫码登录", "QR sign-in"),
+            Bounds = new Rectangle(24, 256, 112, 32)
+        };
+        _btnQrLogin.Click += (_, _) => OpenQrLogin();
         _btnCancel = new CueButton
         {
             Text = Loc.L("取消", "Cancel"),
@@ -112,7 +119,7 @@ internal sealed class SteamLoginForm : Form
             ForeColor = Color.FromArgb(130, 130, 130)
         };
         Controls.Add(new Label { Text = Loc.L("连接 Steam", "Connect to Steam"), Font = Theme.Heading, Location = new Point(24, 20), Size = new Size(352, 40) });
-        Controls.AddRange(new Control[] { lblUser, _txtUser, lblPass, _txtPass, _chkRemember, _btnLogin, _btnCancel, _lblStatus, lblPhoneHint });
+        Controls.AddRange(new Control[] { lblUser, _txtUser, lblPass, _txtPass, _chkRemember, _btnLogin, _btnCancel, _btnQrLogin, _lblStatus, lblPhoneHint });
         AcceptButton = _btnLogin;
         CancelButton = _btnCancel;
         Font = Theme.Body;
@@ -200,6 +207,29 @@ internal sealed class SteamLoginForm : Form
         }
     }
 
+    private void OpenQrLogin()
+    {
+        if (_isLoginInProgress) return;
+        _isLoginInProgress = true;
+        UpdateUiState();
+        try
+        {
+            using var qrForm = new SteamQrLoginForm(_session, _chkRemember.Checked);
+            var result = qrForm.ShowDialog(this);
+            if (IsDisposed) return;
+            _chkRemember.Checked = qrForm.RememberSession;
+            if (result == DialogResult.OK && qrForm.LoginSucceeded) CompleteWithSuccess();
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _isLoginInProgress = false;
+                UpdateUiState();
+            }
+        }
+    }
+
     /// <summary>Steam Guard 验证回调（仅存活窗口响应；事件在窗体关闭时退订）。</summary>
     private void OnSteamGuardRequired(bool isMobile)
     {
@@ -260,6 +290,7 @@ internal sealed class SteamLoginForm : Form
         _txtUser.Enabled = !_isLoginInProgress;
         _txtPass.Enabled = !_isLoginInProgress;
         _btnLogin.Enabled = !_isLoginInProgress;
+        _btnQrLogin.Enabled = !_isLoginInProgress;
         _chkRemember.Enabled = !_isLoginInProgress;
         _btnLogin.Text = _isLoginInProgress ? "..." : Loc.L("登录", "Sign in");
         Cursor = _isLoginInProgress ? Cursors.WaitCursor : Cursors.Default;

@@ -10,7 +10,7 @@ using SteamKit2.Internal;
 using SteamKit2.Discovery;
 namespace MuSync;
 /// <summary>Steam 会话管理：连接、登录（令牌 / Guard 验证码）、断线重连与服务器切换。</summary>
-internal class SteamSessionManager : IDisposable
+internal class SteamSessionManager : IDisposable, ISteamQrLoginSession
 {
     // 断线自动重连：初始退避 5 秒，翻倍至上限 60 秒
     private const int ReconnectInitialDelaySeconds = 5;
@@ -75,7 +75,7 @@ internal class SteamSessionManager : IDisposable
     };
     public bool IsLoggedOn { get; private set; }
     public bool IsRealGameActive { get; private set; }
-    /// <summary>密码登录成功后是否保存 refresh token（用于下次自动登录）；不保存则每次启动需手动登录。</summary>
+    /// <summary>手动登录成功后是否保存 refresh token（用于下次自动登录）；不保存则每次启动需手动登录。</summary>
     public bool RememberSession { get; set; } = true;
     public string? Username { get; private set; }
     public string? LoginError { get; private set; }
@@ -448,7 +448,8 @@ internal class SteamSessionManager : IDisposable
                     {
                         try
                         {
-                            if (await ReconnectToAnotherCmAsync())
+                            if (ReferenceEquals(_lastLogOnDetails, retryDetails) && await ReconnectToAnotherCmAsync()
+                                && ReferenceEquals(_lastLogOnDetails, retryDetails))
                             {
                                 LoginError = null;
                                 _steamUser?.LogOn(retryDetails);
@@ -474,6 +475,135 @@ internal class SteamSessionManager : IDisposable
     public bool WaitForConnection(int timeoutMs = 8000)
     {
         return _connectedEvent.Wait(timeoutMs);
+    }
+
+    /// <summary>扫码批准后使用 Steam 返回的账号与令牌登录；挑战与令牌不写日志。</summary>
+    public async Task<bool> LoginWithQrAsync(Action<string> challengeChanged, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(challengeChanged);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsLoggedOn && IsConnected) return true;
+        if (!await _loginGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            LoginError = Loc.L("已有登录流程在进行，请稍候重试", "A sign-in is already in progress. Please wait.");
+            return false;
+        }
+
+        QrAuthSession? qrSession = null;
+        SteamUser.LogOnDetails? qrLogOn = null;
+        var succeeded = false;
+        var remember = RememberSession;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts.Token);
+        lifetime.CancelAfter(TimeSpan.FromMinutes(2));
+        var token = lifetime.Token;
+        try
+        {
+            LoginError = null;
+            if (_steamClient == null)
+            {
+                LoginError = Loc.L("Steam 连接尚未初始化", "The Steam connection is not initialized");
+                return false;
+            }
+            if (!IsConnected && !await Task.Run(() => _connectedEvent.Wait(8000, token), token).ConfigureAwait(false))
+            {
+                LoginError = Loc.L("无法连接到 Steam 服务器，请稍后刷新二维码。", "Could not connect to Steam. Refresh the QR code shortly.");
+                return false;
+            }
+            var client = _steamClient;
+            var qr = await client.Authentication.BeginAuthSessionViaQRAsync(new AuthSessionDetails
+            {
+                DeviceFriendlyName = "MuSync",
+                IsPersistentSession = true
+            }).WaitAsync(token).ConfigureAwait(false);
+            qrSession = qr;
+            void PublishChallenge()
+            {
+                if (token.IsCancellationRequested) return;
+                if (!SteamQrCode.IsSteamChallenge(qr.ChallengeURL))
+                    throw new InvalidOperationException("Invalid Steam QR challenge.");
+                challengeChanged(qr.ChallengeURL);
+            }
+            qr.ChallengeURLChanged = PublishChallenge;
+            PublishChallenge();
+            var result = await qr.PollingWaitForResultAsync(token).WaitAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            // 扫码期间可能已切换 CM 客户端，旧客户端收到的结果不能交给另一个登录流程。
+            if (!ReferenceEquals(client, _steamClient) || !client.IsConnected)
+            {
+                LoginError = Loc.L("连接已变化，请刷新二维码后重试。", "The connection changed. Refresh the QR code to try again.");
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(result.AccountName) || string.IsNullOrWhiteSpace(result.RefreshToken))
+                throw new InvalidOperationException("Incomplete QR authentication result.");
+            qrLogOn = new SteamUser.LogOnDetails
+            {
+                Username = result.AccountName,
+                AccessToken = result.RefreshToken,
+                LoginID = _loginId,
+                ShouldRememberPassword = true,
+                MachineName = "MuSync"
+            };
+            _cmRetryCount = 0;
+            _lastLogOnResult = null;
+            _lastLogOnDetails = qrLogOn;
+            _steamUser!.LogOn(qrLogOn);
+            var wait = await WaitForLogOnResultAsync(qrLogOn, TokenLogonWaitPollsRetry, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (wait != LogOnWaitResult.Success)
+            {
+                LoginError ??= Loc.L("扫码已结束，但 Steam 登录未完成，请重试。", "QR approval finished, but Steam sign-in did not. Please retry.");
+                return false;
+            }
+            Username = result.AccountName;
+            TokenLoginRejected = false;
+            Interlocked.Exchange(ref _authTimeouts, 0);
+            _inMemoryRefreshToken = result.RefreshToken;
+            var settings = Configurations.Instance.Settings;
+            ApplyQrCredentials(settings, result.AccountName, result.RefreshToken, result.NewGuardData, remember);
+            Configurations.Instance.Save();
+            succeeded = true;
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            LoginError = cancellationToken.IsCancellationRequested || _cts.IsCancellationRequested
+                ? Loc.L("已取消扫码登录。", "QR sign-in canceled.")
+                : Loc.L("二维码已过期，请刷新后重试。", "The QR code expired. Refresh to try again.");
+            return false;
+        }
+        catch (AuthenticationException ex)
+        {
+            LoginError = ex.Result == EResult.Expired
+                ? Loc.L("二维码已过期，请刷新后重试。", "The QR code expired. Refresh to try again.")
+                : DescribeAuthResult(ex.Result);
+            Logger.Warn($"[Steam QR] 认证失败（{ex.Result}）");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            LoginError = Loc.L("扫码登录被中断，请刷新后重试。", "QR sign-in was interrupted. Refresh to try again.");
+            Logger.Warn($"[Steam QR] 认证流程失败（{ex.GetType().Name}）");
+            return false;
+        }
+        finally
+        {
+            if (qrSession != null) qrSession.ChallengeURLChanged = null;
+            if (!succeeded && qrLogOn != null && ReferenceEquals(_lastLogOnDetails, qrLogOn))
+            {
+                _lastLogOnDetails = null;
+                try { _steamUser?.LogOff(); } catch (Exception) { }
+            }
+            try { _loginGate.Release(); }
+            catch (ObjectDisposedException) when (!_isRunning) { }
+        }
+    }
+
+    /// <summary>只在登录成功后更新持久化字段；不记住时清除旧账号的令牌和 Guard 数据。</summary>
+    internal static void ApplyQrCredentials(ConfigData settings, string username, string refreshToken, string? guardData, bool remember)
+    {
+        settings.SteamUsername = username;
+        settings.SteamRefreshToken = remember ? refreshToken : "";
+        settings.SteamGuardData = remember ? guardData ?? "" : "";
     }
 
     public async Task<bool> LoginAsync(string username, string password)
@@ -803,11 +933,12 @@ internal class SteamSessionManager : IDisposable
     }
 
     /// <summary>等待登录结果；服务器返回 TryAnotherCM 时自动更换节点重试（最多 MaxCmRetries 次）。</summary>
-    private async Task<LogOnWaitResult> WaitForLogOnResultAsync(SteamUser.LogOnDetails details, int maxPolls)
+    private async Task<LogOnWaitResult> WaitForLogOnResultAsync(SteamUser.LogOnDetails details, int maxPolls,
+        CancellationToken cancellationToken = default)
     {
         for (var i = 0; i < maxPolls; i++)
         {
-            await Task.Delay(500).ConfigureAwait(false);
+            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
             if (IsLoggedOn) return LogOnWaitResult.Success;
             if (LoginError != null)
             {

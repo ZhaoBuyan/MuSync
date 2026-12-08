@@ -15,7 +15,7 @@ Works with NetEase Cloud Music / QQ Music / LX Music / KuGou Music / TTPlayer �
 **Planning to touch code? Read [CONTRIBUTING.md](CONTRIBUTING.md) first** — build/test commands and a few pitfalls that will otherwise cost you an afternoon (antivirus deleting the test assembly, the release binary being locked while running, and so on).
 
 1. Download **MuSync.exe** (full edition, recommended — a portable single file, just double-click) from [Releases](https://github.com/ZhaoBuyan/MuSync/releases)
-2. Sign in to Steam on first launch (mobile authenticator / email code supported). If you hit an "unusual login" warning, follow the in-window instructions: Steam app on your phone → select "Steam Client" → confirm your location
+2. Sign in to Steam on first launch: enter your credentials (mobile authenticator / email code supported), or select **QR sign-in** and scan with an already signed-in Steam mobile app → Steam Guard → Scan QR code. Check the device and approve; no password is required. For an "unusual login" warning, follow the in-window instructions to confirm your location
 3. Open your music player — that's it, your friends can now see what you're listening to
 4. (Optional) Want friends to see which app you're using? Settings → Sync → enable "Sync non-game apps"
 5. (Optional) Also sync video from your browser: Settings → Sync → enable
@@ -160,6 +160,9 @@ Get-FileHash .\MuSync.exe -Algorithm SHA256
 - **Code signing is what actually anchors the origin.** Once the binaries are signed, the updater flips from "note" to "signed and trusted" on its own; and if a signature is present but the content no longer matches (i.e. the file was modified), it **rejects the package outright** instead of leaving the judgement to you.
 
 ## FAQ
+
+- **Forgot your password?**
+  Select **QR sign-in** and approve the scan in an already signed-in Steam mobile app. QR images are generated locally; refreshing or closing the window cancels the pending attempt. The sign-in token is saved with encryption only when **Remember me** is checked. If your phone is also signed out, recover your account through Steam first.
 
 - **Sign-in keeps failing / "Server busy" (TryAnotherCM)**
   This is Steam's risk control reacting to a "new device + network environment change" — it usually clears up within minutes (MuSync automatically switches servers and retries, up to 4 rounds). If it happens often: turn off Steam network tools such as Steam++ (Watt Toolkit) and retry; if you use an accelerator, try to keep the same node.
