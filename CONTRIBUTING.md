@@ -68,6 +68,18 @@ dotnet run --project MuSync.csproj -c Debug
 
 版本号在 `MuSync.csproj` 的 `<Version>` 里。**改版本号属于发版动作**，普通 PR 不需要动它。
 
+### 5. Windows 兼容包与 CET
+
+普通构建保留 .NET SDK 默认的 CET 硬件栈保护。仅为旧版 Windows 的 CET 启动故障构建兼容包时，显式选择 `compat`：
+
+```powershell
+dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:MuSyncEdition=compat -o publish-compat
+pwsh -File tools/Test-CetCompatibility.ps1 -Path publish-compat/MuSync.exe -Expected disabled
+```
+
+CI 会检查所有发行包的实际 PE 标志：只有兼容包应关闭 CET。调试这个问题时不要全局关闭 Windows 安全设置；
+需要在受影响系统验证启动，并保留普通包的失败结果作为对照。兼容包的功能、配置和登录逻辑与普通包相同。
+
 ---
 
 ## 四、改代码的约定

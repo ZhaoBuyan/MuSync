@@ -138,11 +138,13 @@ VS Code ‖ 正在听：稻香 - 周杰伦                    ← 一边写代�
 
 > **版本选择**：推荐 **MuSync.exe**（完整版）——免安装单文件，双击即用；**MuSync-Setup.exe**（安装器版）适合想省事的用户——装好后新版本可一键自动更新，无需手动替换文件；**MuSync-lite.exe** 体积更小，但需要已安装 [.NET 10 桌面运行时](https://dotnet.microsoft.com/download/dotnet/10.0)。三种版本功能一致，配置与登录通用。
 
-升级：程序会自动检查更新——完整版 / lite 版下载后点「退出并打开文件夹」拖拽替换；安装器版点「立即更新」自动完成。
+**Windows 兼容版 `MuSync-compat.exe`**：仅用于旧版 Windows 因 CET 支持不完整而启动即退出的情况（见下方常见问题）。这是自包含、免安装版本，配置与登录通用；它只对自身关闭 CET 硬件栈保护，不修改 Windows 安全设置。其他版本仍保留 CET，优先建议安装 Windows 更新后使用普通版。
+
+升级：程序会自动检查更新——完整版 / lite 版 / Windows 兼容版下载后点「退出并打开文件夹」拖拽替换；安装器版点「立即更新」自动完成。兼容版只选择兼容版更新包；缺包时提示手动查看发布页，不会自动换回可能闪退的普通版，普通版也不会自动改用兼容版。
 
 ### 校验下载（可选）
 
-每个 Release 页面底部都有三个产物的 **SHA-256**，也随包提供一个 `SHA256SUMS.txt`。下载后可以自己核对文件是否完整、是否与发布时一致：
+每个 Release 页面底部都有各产物的 **SHA-256**，也随包提供一个 `SHA256SUMS.txt`。下载后可以自己核对文件是否完整、是否与发布时一致：
 
 ```powershell
 Get-FileHash .\MuSync.exe -Algorithm SHA256
@@ -154,6 +156,11 @@ Get-FileHash .\MuSync.exe -Algorithm SHA256
 - **真正能锚定来源的是代码签名**。将来发行包签了名，程序会自动从"提示"变成"已签名且可信"；签名存在但内容对不上时（即文件被改过），程序会**直接拒绝**这个更新包，而不是让你自己判断。
 
 ## 常见问题
+
+- **双击后无窗口、无日志，报 CET 错误**
+  部分补丁较旧的 Windows 10 会在 .NET 启动时报告 `Your Windows doesn't fully support CET`，事件查看器可见 `0x80131506`。
+  先安装 Windows 更新；暂时无法更新时，可手动下载 `MuSync-compat.exe`。兼容版关闭的是本程序的 CET 硬件栈保护，属于明确的安全取舍，并非所有闪退问题的通用修复。
+  依据：[微软问题记录](https://github.com/dotnet/runtime/issues/108589)、[CET 兼容说明](https://learn.microsoft.com/dotnet/core/compatibility/interop/9.0/cet-support)。
 
 - **登录反复失败 / 提示"服务器繁忙"（TryAnotherCM）**
   Steam 对"新设备 + 网络环境变化"的风控行为，通常几分钟后自行恢复（程序会自动更换节点重试，最多 4 轮）。若频繁遇到：关闭 Steam++（Watt Toolkit）等 Steam 网络工具后再试；使用加速器时尽量固定同一节点。
@@ -235,7 +242,7 @@ dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained true -p:Publ
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
-CI（`main` push / `v*` tag）自动构建三个产物：`MuSync.exe`（免安装）、`MuSync-lite.exe`（轻量版，需 .NET 10 运行时）、`MuSync-Setup.exe`（安装器版）。
+CI（`main` push / `v*` tag）自动构建四个产物：`MuSync.exe`（免安装）、`MuSync-lite.exe`（轻量版，需 .NET 10 运行时）、`MuSync-compat.exe`（旧版 Windows CET 兼容包）、`MuSync-Setup.exe`（安装器版）。
 
 改代码前请先读 [docs/STANDARDS.md](docs/STANDARDS.md)（注释口径、测试要求、文档放置、发版流程）。
 

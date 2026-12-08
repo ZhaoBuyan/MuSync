@@ -41,6 +41,7 @@ public class ProgramLibraryTests
     [Theory]
     [InlineData("explorer.exe")]
     [InlineData("MuSync.exe")]
+    [InlineData("MuSync-compat.exe")]
     [InlineData("cloudmusic.exe")]
     [InlineData("../something.exe")]
     [InlineData("C:\\something.exe")]
