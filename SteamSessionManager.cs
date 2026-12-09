@@ -28,6 +28,16 @@ internal class SteamSessionManager : IDisposable
     private SteamFriends? _steamFriends;
     private readonly CancellationTokenSource _cts = new();
     private Task? _callbackTask;
+    private CancellationTokenSource? _callbackCancellation;
+    private readonly object _clientLock = new();
+    private Task? _connectTask;
+    private TaskCompletionSource<bool>? _connectionAttempt;
+    private SteamClient? _connectingClient;
+    private int _connectionVersion;
+    private DateTime _connectedSinceUtc = DateTime.MinValue;
+    private int _rapidDisconnects;
+    private int _cmRetryScheduled;
+    private SteamUser.LogOnDetails? _cmRetryDetails;
     private bool _isRunning;
     private string _currentGameName = string.Empty;
     private SteamID? _selfSteamId;
@@ -128,8 +138,7 @@ internal class SteamSessionManager : IDisposable
         if (_isRunning) return;
         _isRunning = true;
         InitializeClient(ProtocolTypes.Tcp);
-        _callbackTask = Task.Run(() => CallbackLoop(_cts.Token));
-        _steamClient?.Connect();
+        _ = ConnectWithTimeoutAsync();
         Debug.WriteLine("[SteamSession] 正在连接到 Steam...");
         StartFirstConnectWatchdog();
         StartReconnectSupervisor();
@@ -138,65 +147,102 @@ internal class SteamSessionManager : IDisposable
     /// <summary>初始化连接客户端（TCP 或 WebSocket 协议）。切换协议时重建客户端与回调订阅。</summary>
     private void InitializeClient(ProtocolTypes protocol)
     {
-        try
+        lock (_clientLock)
         {
-            _steamClient?.Disconnect();
+            if (_cts.IsCancellationRequested) return;
+            // 每个客户端有独立的等待队列。只替换字段无法唤醒正在旧队列上等待的循环。
+            var oldCancellation = _callbackCancellation;
+            var oldPump = _callbackTask;
+            oldCancellation?.Cancel();
+            if (oldCancellation != null && oldPump != null)
+                _ = oldPump.ContinueWith(_ => oldCancellation.Dispose(), TaskScheduler.Default);
+            var oldClient = _steamClient;
+            _steamClient = null;
+            _connectionAttempt?.TrySetCanceled();
+            try
+            {
+                oldClient?.Disconnect();
+            }
+            catch
+            {
+                // 旧客户端可能处于任意状态，忽略清理异常
+            }
+            _currentProtocol = protocol;
+            var configuration = SteamConfiguration.Create(builder =>
+            {
+                builder.WithProtocolTypes(protocol);
+                // 持久化服务器列表：api.steampowered.com 不可达时仍可用缓存列表直连 CM
+                var serverListCachePath = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "MuSync", "cm-serverlist.json");
+                // 包一层：读到非空缓存时报告"刚刷新过"，避免每次 Connect 都去撞不可达的 Steam Directory
+                builder.WithServerListProvider(new MuSync.Utils.CachedServerListProvider(
+                    new FileStorageServerListProvider(serverListCachePath), _cmProbe));
+            });
+            _steamClient = new SteamClient(configuration);
+            var client = _steamClient;
+            var callbackManager = new CallbackManager(client);
+            _callbackManager = callbackManager;
+            _steamUser = _steamClient.GetHandler<SteamUser>()!;
+            _steamFriends = _steamClient.GetHandler<SteamFriends>()!;
+            SubscribeCurrent<SteamClient.ConnectedCallback>(OnConnected);
+            SubscribeCurrent<SteamClient.DisconnectedCallback>(OnDisconnected);
+            SubscribeCurrent<SteamUser.LoggedOnCallback>(OnLoggedOn);
+            SubscribeCurrent<SteamUser.LoggedOffCallback>(OnLoggedOff);
+            SubscribeCurrent<SteamFriends.PersonaStateCallback>(OnPersonaState);
+            void SubscribeCurrent<T>(Action<T> action) where T : CallbackMsg =>
+                callbackManager.Subscribe<T>(callback =>
+                {
+                    // 检查与状态更新在同一锁内，旧客户端的迟到回调不能注销新会话。
+                    lock (_clientLock)
+                        if (ReferenceEquals(client, _steamClient) && !_cts.IsCancellationRequested) action(callback);
+                });
+            IsLoggedOn = false;
+            _selfSteamId = null;
+            _lastLogOnDetails = null;
+            _lastLogOnResult = null;
+            _currentGameName = string.Empty;
+            _connectedSinceUtc = DateTime.MinValue;
+            Interlocked.Increment(ref _connectionVersion);
+            _connectedEvent.Reset();
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            _callbackCancellation = cancellation;
+            _callbackTask = Task.Run(() => CallbackLoopAsync(callbackManager, cancellation.Token));
+            Logger.Info($"[SteamSession] 连接客户端已就绪（协议：{protocol}）");
         }
-        catch
-        {
-            // 旧客户端可能处于任意状态，忽略清理异常
-        }
-        _currentProtocol = protocol;
-        var configuration = SteamConfiguration.Create(builder =>
-        {
-            builder.WithProtocolTypes(protocol);
-            // 持久化服务器列表：api.steampowered.com 不可达时仍可用缓存列表直连 CM
-            var serverListCachePath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "MuSync", "cm-serverlist.json");
-            // 包一层：读到非空缓存时报告"刚刷新过"，避免每次 Connect 都去撞不可达的 Steam Directory
-            builder.WithServerListProvider(new MuSync.Utils.CachedServerListProvider(
-                new FileStorageServerListProvider(serverListCachePath), _cmProbe));
-        });
-        _steamClient = new SteamClient(configuration);
-        var callbackManager = new CallbackManager(_steamClient);
-        _callbackManager = callbackManager;
-        _steamUser = _steamClient.GetHandler<SteamUser>()!;
-        _steamFriends = _steamClient.GetHandler<SteamFriends>()!;
-        callbackManager.Subscribe<SteamClient.ConnectedCallback>(OnConnected);
-        callbackManager.Subscribe<SteamClient.DisconnectedCallback>(OnDisconnected);
-        callbackManager.Subscribe<SteamUser.LoggedOnCallback>(OnLoggedOn);
-        callbackManager.Subscribe<SteamUser.LoggedOffCallback>(OnLoggedOff);
-        callbackManager.Subscribe<SteamFriends.PersonaStateCallback>(OnPersonaState);
-        _connectedEvent.Reset();
-        Logger.Info($"[SteamSession] 连接客户端已就绪（协议：{protocol}）");
     }
 
     /// <summary>连续连接失败时在两个协议之间来回切换（TCP ⇄ WebSocket），避免单向回退把用户锁死在一侧。</summary>
     private bool TrySwitchProtocolIfNeeded()
     {
-        var next = MuSync.Utils.ReconnectPolicy.NextProtocolFallback(
-            _currentProtocol.ToString(), Configurations.Instance.Settings.AllowWebSocketFallback);
-        if (next == null) return false;
-        var target = string.Equals(next, "WebSocket", StringComparison.OrdinalIgnoreCase)
-            ? ProtocolTypes.WebSocket
-            : ProtocolTypes.Tcp;
-        Logger.Warn($"[SteamSession] 连接持续失败，切换协议重试：{_currentProtocol} → {next}");
-        _reconnectPending = true;
-        InitializeClient(target);
-        return true;
+        lock (_clientLock)
+        {
+            var next = MuSync.Utils.ReconnectPolicy.NextProtocolFallback(
+                _currentProtocol.ToString(), Configurations.Instance.Settings.AllowWebSocketFallback);
+            if (next == null) return false;
+            var target = string.Equals(next, "WebSocket", StringComparison.OrdinalIgnoreCase)
+                ? ProtocolTypes.WebSocket
+                : ProtocolTypes.Tcp;
+            Logger.Warn($"[SteamSession] 连接持续失败，切换协议重试：{_currentProtocol} → {next}");
+            _reconnectPending = true;
+            InitializeClient(target);
+            return true;
+        }
     }
 
     private void OnConnected(SteamClient.ConnectedCallback cb)
     {
         Debug.WriteLine("[SteamSession] 已连接到 Steam");
         Logger.Info("[SteamSession] 已连接到 Steam");
+        _connectionAttempt?.TrySetResult(true);
+        _connectedSinceUtc = DateTime.UtcNow;
         _connectedEvent.Set();
         // 仅自动重连场景需要在此补登录；首次启动由启动流程负责登录
         if (!_reconnectPending || IsLoggedOn) return;
         _reconnectPending = false;
         var settings = Configurations.Instance.Settings;
         var effectiveToken = EffectiveRefreshToken();
+        var client = _steamClient;
         if (string.IsNullOrEmpty(settings.SteamUsername) || string.IsNullOrEmpty(effectiveToken))
         {
             return;
@@ -207,8 +253,13 @@ internal class SteamSessionManager : IDisposable
         {
             try
             {
+                // 新连接可能在旧登录任务释放锁前就到达；不能直接跳过这唯一一次重登机会。
+                await _loginGate.WaitAsync(_cts.Token).ConfigureAwait(false);
+                _loginGate.Release();
+                if (!ReferenceEquals(client, _steamClient) || !IsConnected || IsLoggedOn) return;
                 await LoginWithTokenAsync(settings.SteamUsername, effectiveToken);
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[SteamSession] 自动重登异常: {ex.Message}");
@@ -220,10 +271,21 @@ internal class SteamSessionManager : IDisposable
     private void OnDisconnected(SteamClient.DisconnectedCallback cb)
     {
         IsLoggedOn = false;
+        Interlocked.Increment(ref _connectionVersion);
+        _connectionAttempt?.TrySetResult(false);
         _connectedEvent.Reset();
         Debug.WriteLine($"[SteamSession] 已断开连接 (UserInitiated={cb.UserInitiated})");
         Logger.Info($"[SteamSession] 已断开连接 (UserInitiated={cb.UserInitiated})");
-        if (cb.UserInitiated || !_isRunning || _reconnectLoopRunning) return;
+        if (cb.UserInitiated || !_isRunning) return;
+        _cmProbe.InvalidateCache();
+        _rapidDisconnects = ReconnectPolicy.NextRapidDisconnectCount(_rapidDisconnects, _connectedSinceUtc, DateTime.UtcNow);
+        _connectedSinceUtc = DateTime.MinValue;
+        if (_rapidDisconnects >= 3)
+        {
+            _rapidDisconnects = 0;
+            Logger.Warn("[SteamSession] 连续短连接中断，尝试其他协议");
+            TrySwitchProtocolIfNeeded();
+        }
         StartReconnectLoop();
     }
 
@@ -324,44 +386,89 @@ internal class SteamSessionManager : IDisposable
     /// </summary>
     private async Task ConnectWithTimeoutAsync()
     {
-        var client = _steamClient;
-        if (client == null) return;
-        var connectTask = Task.Run(() => client.Connect());
-        var finished = await Task.WhenAny(connectTask, Task.Delay(TimeSpan.FromSeconds(ConnectTimeoutSeconds)))
-            .ConfigureAwait(false);
-        if (finished != connectTask)
+        SteamClient client;
+        Task connectTask;
+        lock (_clientLock)
         {
-            Logger.Warn($"[SteamSession] 连接调用 {ConnectTimeoutSeconds}s 未返回，按失败处理并进入下一轮退避");
+            if (!_isRunning || _cts.IsCancellationRequested || _steamClient == null || _steamClient.IsConnected) return;
+            client = _steamClient;
+            if (!ReferenceEquals(_connectingClient, client) || _connectTask == null || _connectTask.IsCompleted)
+            {
+                _connectingClient = client;
+                var attempt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _connectionAttempt = attempt;
+                _connectTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        client.Connect();
+                        await attempt.Task.ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // 超时后旧 Connect 仍可能返回；不能让退役客户端悄悄建立第二条连接。
+                        lock (_clientLock)
+                            if (!ReferenceEquals(client, _steamClient)) client.Disconnect();
+                    }
+                });
+            }
+            connectTask = _connectTask;
+        }
+        try
+        {
+            await connectTask.WaitAsync(TimeSpan.FromSeconds(ConnectTimeoutSeconds), _cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            lock (_clientLock)
+            {
+                if (!ReferenceEquals(client, _steamClient)) return;
+                Logger.Warn($"[SteamSession] 连接调用失败（{ex.GetType().Name}），重建客户端后重试");
+                InitializeClient(_currentProtocol);
+            }
         }
     }
 
     /// <summary>拉起一轮重连（代际 +1，保证旧循环退出）。</summary>
     private void StartReconnectLoop()
     {
-        if (!_isRunning || _cts.IsCancellationRequested) return;
-        if (_steamClient?.IsConnected == true) return;
-        var generation = System.Threading.Interlocked.Increment(ref _reconnectGeneration);
-        _reconnectLoopRunning = true;
-        _reconnectActivityUtc = DateTime.UtcNow;
-        _ = Task.Run(async () =>
+        lock (_clientLock)
         {
-            try
+            if (!_isRunning || _cts.IsCancellationRequested) return;
+            if (_steamClient?.IsConnected == true) return;
+            if (_reconnectLoopRunning) return;
+            var generation = System.Threading.Interlocked.Increment(ref _reconnectGeneration);
+            _reconnectLoopRunning = true;
+            _reconnectActivityUtc = DateTime.UtcNow;
+            _ = Task.Run(async () =>
             {
-                await AutoReconnectLoopAsync(generation, _cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                // 程序退出中，静默忽略
-            }
-            catch (Exception ex)
-            {
-                Logger.Error($"[SteamSession] 重连循环异常: {ex.Message}");
-            }
-            finally
-            {
-                if (generation == _reconnectGeneration) _reconnectLoopRunning = false;
-            }
-        }, _cts.Token);
+                try
+                {
+                    await AutoReconnectLoopAsync(generation, _cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    // 程序退出中，静默忽略
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error($"[SteamSession] 重连循环异常: {ex.Message}");
+                }
+                finally
+                {
+                    lock (_clientLock)
+                    {
+                        if (generation == _reconnectGeneration)
+                        {
+                            _reconnectLoopRunning = false;
+                            // 连接刚成功又断开时，断线回调可能落在旧循环退出前，必须补起下一轮。
+                            if (_isRunning && !_cts.IsCancellationRequested && !IsConnected) StartReconnectLoop();
+                        }
+                    }
+                }
+            }, _cts.Token);
+        }
     }
 
     /// <summary>
@@ -384,20 +491,23 @@ internal class SteamSessionManager : IDisposable
                 }
                 try
                 {
-                    var now = DateTime.UtcNow;
-                    var connected = _steamClient?.IsConnected == true;
-                    if (!MuSync.Utils.ReconnectPolicy.ShouldSupervise(now, _reconnectActivityUtc, _isRunning,
-                            connected, _reconnectLoopRunning, _cts.IsCancellationRequested)) continue;
-                    var stalled = MuSync.Utils.ReconnectPolicy.IsStalled(now, _reconnectActivityUtc, _reconnectLoopRunning);
-                    Logger.Warn($"[SteamSession] 监督者接管：{(stalled ? "重连循环疑似卡死，重建客户端与循环" : "没有重连循环在跑，拉起一轮")}");
-                    if (stalled)
+                    lock (_clientLock)
                     {
-                        // 递增代际让卡住的循环自行退出，并用当前协议重建客户端（连接对象可能已损坏）
-                        System.Threading.Interlocked.Increment(ref _reconnectGeneration);
-                        _reconnectLoopRunning = false;
-                        InitializeClient(_currentProtocol);
+                        var now = DateTime.UtcNow;
+                        var connected = _steamClient?.IsConnected == true;
+                        if (!MuSync.Utils.ReconnectPolicy.ShouldSupervise(now, _reconnectActivityUtc, _isRunning,
+                                connected, _reconnectLoopRunning, _cts.IsCancellationRequested)) continue;
+                        var stalled = MuSync.Utils.ReconnectPolicy.IsStalled(now, _reconnectActivityUtc, _reconnectLoopRunning);
+                        Logger.Warn($"[SteamSession] 监督者接管：{(stalled ? "重连循环疑似卡死，重建客户端与循环" : "没有重连循环在跑，拉起一轮")}");
+                        if (stalled)
+                        {
+                            // 递增代际让卡住的循环自行退出，并用当前协议重建客户端（连接对象可能已损坏）
+                            System.Threading.Interlocked.Increment(ref _reconnectGeneration);
+                            _reconnectLoopRunning = false;
+                            InitializeClient(_currentProtocol);
+                        }
+                        StartReconnectLoop();
                     }
-                    StartReconnectLoop();
                 }
                 catch (Exception ex)
                 {
@@ -440,6 +550,9 @@ internal class SteamSessionManager : IDisposable
             // TryAnotherCM：不依赖任何等待者，回调里直接自动换节点重登
             if (cb.Result == EResult.TryAnotherCM && _lastLogOnDetails is { } retryDetails)
             {
+                if (Interlocked.CompareExchange(ref _cmRetryScheduled, 1, 0) != 0) return;
+                _cmRetryDetails = retryDetails;
+                var retryClient = _steamClient;
                 var attempt = Interlocked.Increment(ref _cmRetryCount);
                 if (attempt <= MaxCmRetries)
                 {
@@ -448,7 +561,11 @@ internal class SteamSessionManager : IDisposable
                     {
                         try
                         {
-                            if (await ReconnectToAnotherCmAsync())
+                            if (ReferenceEquals(_lastLogOnDetails, retryDetails)
+                                && ReferenceEquals(_steamClient, retryClient)
+                                && await ReconnectToAnotherCmAsync()
+                                && ReferenceEquals(_lastLogOnDetails, retryDetails)
+                                && ReferenceEquals(_steamClient, retryClient))
                             {
                                 LoginError = null;
                                 _steamUser?.LogOn(retryDetails);
@@ -458,8 +575,10 @@ internal class SteamSessionManager : IDisposable
                         {
                             Logger.Error($"[SteamSession] 换节点重试异常: {retryEx.Message}");
                         }
+                        finally { Interlocked.Exchange(ref _cmRetryScheduled, 0); }
                     });
                 }
+                else Interlocked.Exchange(ref _cmRetryScheduled, 0);
             }
         }
     }
@@ -693,6 +812,7 @@ internal class SteamSessionManager : IDisposable
         }
         try
         {
+            if (IsLoggedOn && IsConnected) return true;
             return await LoginWithTokenCoreAsync(username, refreshToken).ConfigureAwait(false);
         }
         finally
@@ -716,7 +836,8 @@ internal class SteamSessionManager : IDisposable
                 return false;
             }
         }
-        Username = username;
+        SteamClient? loginClient;
+        int connectionVersion;
         var logOnDetails = new SteamUser.LogOnDetails
         {
             Username = username,
@@ -725,45 +846,61 @@ internal class SteamSessionManager : IDisposable
             ShouldRememberPassword = true,
             MachineName = "MuSync"
         };
-        _cmRetryCount = 0;
-        LoginError = null;
-        TokenLoginRejected = false;   // 每次令牌尝试都重新判定，避免上一轮的结论影响本轮
-        _lastLogOnDetails = logOnDetails;
-        _steamUser!.LogOn(logOnDetails);
+        lock (_clientLock)
+        {
+            if (_steamClient == null || !_steamClient.IsConnected) return false;
+            loginClient = _steamClient;
+            connectionVersion = Volatile.Read(ref _connectionVersion);
+            Username = username;
+            _cmRetryCount = 0;
+            LoginError = null;
+            TokenLoginRejected = false;   // 每次令牌尝试都重新判定，避免上一轮的结论影响本轮
+            _lastLogOnDetails = logOnDetails;
+            _steamUser!.LogOn(logOnDetails);
+        }
         // 首次快速反馈，重试给慢线路留余地（实测有 15.8 秒才登录成功的案例）
         var polls = Volatile.Read(ref _authTimeouts) == 0 ? TokenLogonWaitPollsFirst : TokenLogonWaitPollsRetry;
         var waitResult = await WaitForLogOnResultAsync(logOnDetails, polls);
-        if (waitResult == LogOnWaitResult.Success)
+        lock (_clientLock)
         {
-            Interlocked.Exchange(ref _authTimeouts, 0);   // 登录成功：清零超时计数
-            return true;
-        }
-        if (waitResult == LogOnWaitResult.Rejected && _lastLogOnResult == EResult.TryAnotherCM)
-        {
-            // 多次换节点仍未成功：保留令牌，等待下一轮自动重连
-            Logger.Warn("[SteamSession] 多次更换节点仍未登录成功，保留令牌待下次重试");
+            if (!ReferenceEquals(loginClient, _steamClient) || !ReferenceEquals(logOnDetails, _lastLogOnDetails)
+                || (connectionVersion != Volatile.Read(ref _connectionVersion) && waitResult != LogOnWaitResult.Success))
+            {
+                Logger.Info("[SteamSession] 登录等待期间连接已更换，由新连接继续认证（保留令牌）");
+                return false;
+            }
+            if (waitResult == LogOnWaitResult.Success)
+            {
+                Interlocked.Exchange(ref _authTimeouts, 0);   // 登录成功：清零超时计数
+                return true;
+            }
+            if (waitResult == LogOnWaitResult.Rejected && _lastLogOnResult == EResult.TryAnotherCM)
+            {
+                // 多次换节点仍未成功：保留令牌，等待下一轮自动重连
+                Logger.Warn("[SteamSession] 多次更换节点仍未登录成功，保留令牌待下次重试");
+                return false;
+            }
+            if (waitResult != LogOnWaitResult.Rejected)
+            {
+                // 网络断开/超时/服务器暂时不可用：保留令牌。
+                // ⚠️ 但"等自动重连"有个漏洞：重连循环只处理"CM 没连上"的情况，连接一直好着就永远
+                // 不会再发起认证 —— 表现为连接正常、却一直没登录，服务恢复后也不会自愈。
+                // 所以这里自己安排一条带退避的认证重试链（连接断开时它会提前退出，交回重连循环）。
+                ScheduleAuthRetry();
+                // 超时说明"连接在、认证回不来"：同一条线路再试通常还是超时，连续两次就换条线路
+                if (waitResult == LogOnWaitResult.Timeout) RecoverFromAuthTimeout();
+                Logger.Warn($"[SteamSession] 令牌登录未完成 ({waitResult})，保留令牌稍后自动重试");
+                return false;
+            }
+            // 仅当服务器明确拒绝（如令牌已失效）时才清除
+            TokenLoginRejected = true;   // 交给调用方判定「必须让用户重新登录」（网络类失败不算）
+            Debug.WriteLine("[SteamSession] Token 登录失败，清除已保存令牌");
+            Logger.Warn("[SteamSession] Token 登录失败，已清除保存的令牌，需要重新登录");
+            Configurations.Instance.Settings.SteamRefreshToken = "";
+            _inMemoryRefreshToken = "";   // 凭据已被明确拒绝：内存副本也一并清掉
+            Configurations.Instance.Save();
             return false;
         }
-        if (waitResult != LogOnWaitResult.Rejected)
-        {
-            // 网络断开/超时/服务器暂时不可用：保留令牌。
-            // ⚠️ 但"等自动重连"有个漏洞：重连循环只处理"CM 没连上"的情况，连接一直好着就永远
-            // 不会再发起认证 —— 表现为连接正常、却一直没登录，服务恢复后也不会自愈。
-            // 所以这里自己安排一条带退避的认证重试链（连接断开时它会提前退出，交回重连循环）。
-            ScheduleAuthRetry();
-            // 超时说明"连接在、认证回不来"：同一条线路再试通常还是超时，连续两次就换条线路
-            if (waitResult == LogOnWaitResult.Timeout) RecoverFromAuthTimeout();
-            Logger.Warn($"[SteamSession] 令牌登录未完成 ({waitResult})，保留令牌稍后自动重试");
-            return false;
-        }
-        // 仅当服务器明确拒绝（如令牌已失效）时才清除
-        TokenLoginRejected = true;   // 交给调用方判定「必须让用户重新登录」（网络类失败不算）
-        Debug.WriteLine("[SteamSession] Token 登录失败，清除已保存令牌");
-        Logger.Warn("[SteamSession] Token 登录失败，已清除保存的令牌，需要重新登录");
-        Configurations.Instance.Settings.SteamRefreshToken = "";
-        _inMemoryRefreshToken = "";   // 凭据已被明确拒绝：内存副本也一并清掉
-        Configurations.Instance.Save();
-        return false;
     }
 
     /// <summary>把 Steam 错误码翻译成用户可见的友好提示。</summary>
@@ -805,9 +942,21 @@ internal class SteamSessionManager : IDisposable
     /// <summary>等待登录结果；服务器返回 TryAnotherCM 时自动更换节点重试（最多 MaxCmRetries 次）。</summary>
     private async Task<LogOnWaitResult> WaitForLogOnResultAsync(SteamUser.LogOnDetails details, int maxPolls)
     {
+        var client = _steamClient;
+        var connectionVersion = Volatile.Read(ref _connectionVersion);
         for (var i = 0; i < maxPolls; i++)
         {
             await Task.Delay(500).ConfigureAwait(false);
+            if (_cts.IsCancellationRequested) return LogOnWaitResult.NetworkLost;
+            if (!ReferenceEquals(client, _steamClient) || !ReferenceEquals(details, _lastLogOnDetails))
+                return LogOnWaitResult.NetworkLost;
+            // TryAnotherCM 的主动换节点仍属于当前认证；意外断线则交给新连接重新认证。
+            if (Volatile.Read(ref _cmRetryScheduled) != 0 && ReferenceEquals(details, _cmRetryDetails))
+            {
+                connectionVersion = Volatile.Read(ref _connectionVersion);
+                continue;
+            }
+            if (connectionVersion != Volatile.Read(ref _connectionVersion)) return LogOnWaitResult.NetworkLost;
             if (IsLoggedOn) return LogOnWaitResult.Success;
             if (LoginError != null)
             {
@@ -850,13 +999,15 @@ internal class SteamSessionManager : IDisposable
 
     private async Task<bool> ReconnectToAnotherCmAsync()
     {
+        var client = _steamClient;
         try
         {
             _steamClient?.Disconnect();
             _connectedEvent.Reset();
             await Task.Delay(1500).ConfigureAwait(false);
-            if (!_isRunning) return false;
-            _steamClient?.Connect();
+            if (!_isRunning || !ReferenceEquals(client, _steamClient)) return false;
+            await ConnectWithTimeoutAsync().ConfigureAwait(false);
+            if (!ReferenceEquals(client, _steamClient)) return false;
             return await Task.Run(() => _connectedEvent.Wait(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -933,7 +1084,7 @@ internal class SteamSessionManager : IDisposable
         return gameId.AppType is GameID.GameType.App or GameID.GameType.GameMod;
     }
 
-    private void CallbackLoop(CancellationToken token)
+    private async Task CallbackLoopAsync(CallbackManager manager, CancellationToken token)
     {
         // ⚠️ 这里必须用**无超时**的异步等待。
         // 以前用 `RunWaitCallbacks(TimeSpan.FromSeconds(1))`：队列里没有回调时，SK2 内部的
@@ -941,13 +1092,11 @@ internal class SteamSessionManager : IDisposable
         // Common.InitializeStackTrace 创建），SK2 自己 catch 掉当作"这一秒没回调"。
         // 后果：每秒白抛一次异常（实测异常率因此稳定在 3 次/秒，含内部重抛），
         // 而且回调最多晚 1 秒才被处理。改成带取消令牌的无限等待：没回调就睡着，有回调立刻醒。
-        while (!token.IsCancellationRequested && _isRunning)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                var manager = _callbackManager;
-                if (manager == null) break;
-                manager.RunWaitCallbackAsync(token).GetAwaiter().GetResult();
+                await manager.RunWaitCallbackAsync(token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -957,7 +1106,8 @@ internal class SteamSessionManager : IDisposable
             {
                 // 单次等待失败不应终止整个泵：记一条，稍后继续
                 Logger.Warn($"[SteamSession] 回调循环异常（将继续）: {ex.Message}");
-                Thread.Sleep(200);
+                try { await Task.Delay(200, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
         }
     }
@@ -990,6 +1140,7 @@ internal class SteamSessionManager : IDisposable
     {
         _isRunning = false;
         _cts.Cancel();
+        _connectionAttempt?.TrySetCanceled();
         if (IsLoggedOn)
         {
             ClearGameName();
@@ -997,6 +1148,7 @@ internal class SteamSessionManager : IDisposable
         }
         _steamClient?.Disconnect();
         _callbackTask?.Wait(3000);
+        _callbackCancellation?.Dispose();
         _cts.Dispose();
         _connectedEvent.Dispose();
         _loginGate.Dispose();
