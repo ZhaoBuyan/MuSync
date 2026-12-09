@@ -17,6 +17,26 @@ public class ReconnectPolicyTests
     private static readonly DateTime Now = new(2026, 11, 4, 17, 40, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void ShortLivedConnectionsAccumulateFailuresAcrossSuccessfulConnects()
+    {
+        var count = 0;
+        foreach (var seconds in new[] { 20, 7, 8 })
+            count = ReconnectPolicy.NextRapidDisconnectCount(count, Now.AddSeconds(-seconds), Now);
+        Assert.Equal(3, count);
+    }
+
+    [Theory]
+    [InlineData(59, 3)]
+    [InlineData(60, 0)]
+    [InlineData(600, 0)]
+    public void StableConnectionResetsTheShortConnectionCount(int seconds, int expected) =>
+        Assert.Equal(expected, ReconnectPolicy.NextRapidDisconnectCount(2, Now.AddSeconds(-seconds), Now));
+
+    [Fact]
+    public void FailedConnectDoesNotErasePreviousShortConnections() =>
+        Assert.Equal(2, ReconnectPolicy.NextRapidDisconnectCount(2, DateTime.MinValue, Now));
+
+    [Fact]
     public void HealthyState_NeedsNoSupervision()
     {
         // 已连接 / 已停止 / 正在退出，都不该插手

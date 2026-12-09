@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -41,7 +42,7 @@ internal static class CmServerOrdering
 /// <list type="bullet">
 /// <item>只探前若干个，不扫全表 —— 列表里有几十个，全探等于拖慢启动；</item>
 /// <item>并发上限 8，单次超时 600ms，总预算 1.5 秒 —— 宁可少探也不能把连接拖住；</item>
-/// <item>结果按 10 分钟缓存 —— 网络状况不会一分钟变一次，没必要每轮都探。</item>
+/// <item>结果最多缓存 10 分钟；断线时换一代缓存，旧网络上的探测不能污染新网络。</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -52,8 +53,22 @@ internal sealed class CmReachabilityProbe
     private static readonly TimeSpan PerProbeTimeout = TimeSpan.FromMilliseconds(600);
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(10);
 
-    private readonly Dictionary<string, bool> _cache = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime _cacheAtUtc = DateTime.MinValue;
+    private readonly object _cacheLock = new();
+    private ConcurrentDictionary<string, bool> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime _cacheAtUtc = DateTime.UtcNow;
+    private readonly Func<ServerRecord, CancellationToken, Task<bool>> _probe;
+
+    internal CmReachabilityProbe(Func<ServerRecord, CancellationToken, Task<bool>>? probe = null) =>
+        _probe = probe ?? IsReachableAsync;
+
+    internal void InvalidateCache()
+    {
+        lock (_cacheLock)
+        {
+            _cache = new(StringComparer.OrdinalIgnoreCase);
+            _cacheAtUtc = DateTime.UtcNow;
+        }
+    }
 
     /// <summary>对候选排序；探测失败/超时一律当作"不可达"，不影响原有顺序的兜底。</summary>
     internal async Task<List<ServerRecord>> OrderAsync(IEnumerable<ServerRecord> servers,
@@ -61,43 +76,53 @@ internal sealed class CmReachabilityProbe
     {
         var list = servers.ToList();
         if (list.Count <= 1) return list;
-        if (DateTime.UtcNow - _cacheAtUtc > CacheLifetime) _cache.Clear();
+        ConcurrentDictionary<string, bool> cache;
+        lock (_cacheLock)
+        {
+            if (DateTime.UtcNow - _cacheAtUtc > CacheLifetime) InvalidateCache();
+            cache = _cache;
+        }
 
         var candidates = list.Take(MaxCandidates).ToArray();
-        await ProbeAllAsync(candidates, token).ConfigureAwait(false);
-        return CmServerOrdering.ReachableFirst(list, record => _cache.TryGetValue(Key(record), out var ok) && ok);
+        await ProbeAllAsync(candidates, cache, token).ConfigureAwait(false);
+        return CmServerOrdering.ReachableFirst(list, record => cache.TryGetValue(Key(record), out var ok) && ok);
     }
 
-    private async Task ProbeAllAsync(ServerRecord[] candidates, CancellationToken token)
+    private async Task ProbeAllAsync(ServerRecord[] candidates, ConcurrentDictionary<string, bool> cache, CancellationToken token)
     {
         using var gate = new SemaphoreSlim(MaxConcurrency);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromMilliseconds(1500));
         var pending = new List<Task>(candidates.Length);
         foreach (var record in candidates)
         {
             var key = Key(record);
-            if (_cache.ContainsKey(key)) continue;
+            if (cache.ContainsKey(key)) continue;
             pending.Add(Task.Run(async () =>
             {
-                await gate.WaitAsync(token).ConfigureAwait(false);
+                var entered = false;
                 try
                 {
-                    _cache[key] = await IsReachableAsync(record, token).ConfigureAwait(false);
+                    await gate.WaitAsync(budget.Token).ConfigureAwait(false);
+                    entered = true;
+                    var reachable = await _probe(record, budget.Token).ConfigureAwait(false);
+                    if (!budget.IsCancellationRequested) cache[key] = reachable;
                 }
+                catch (OperationCanceledException) { }
                 catch
                 {
-                    _cache[key] = false;
+                    if (!budget.IsCancellationRequested) cache[key] = false;
                 }
                 finally
                 {
-                    gate.Release();
+                    if (entered) gate.Release();
                 }
-            }, token));
+            }));
         }
         if (pending.Count == 0) return;
-        // 总预算：整体最多等 1.5 秒，超时就不管没回来的（它们保持"不可达"，排后面）
-        await Task.WhenAny(Task.WhenAll(pending), Task.Delay(TimeSpan.FromMilliseconds(1500), token))
-            .ConfigureAwait(false);
-        _cacheAtUtc = DateTime.UtcNow;
+        // 超时后取消并收完任务，再释放信号量；不能留下后台写入和对已释放信号量的 Release。
+        await Task.WhenAll(pending).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
     }
 
     private static async Task<bool> IsReachableAsync(ServerRecord record, CancellationToken token)
