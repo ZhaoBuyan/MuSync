@@ -12,6 +12,21 @@ namespace MuSync;
 /// <summary>主窗口：音乐与程序面板的实时状态展示，含「设置」按钮 / 连接状态 / 更新提示。</summary>
 internal partial class MainForm : Form
 {
+    /// <summary>
+    /// WS_EX_COMPOSITED：Windows 先把整个窗口（含所有子控件）画进离屏缓冲，再一次性呈现。
+    /// 切到设置页 / 返回主页 / 在设置里换页时，控件是分批 Show/Hide、批量改位置和文字的；
+    /// 不加这个样式时，能看到窗口一小块一小块地刷新（高 DPI、窗口大时更明显）。
+    /// </summary>
+    private const int WS_EX_COMPOSITED = 0x02000000;
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_COMPOSITED;
+            return cp;
+        }
+    }
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);

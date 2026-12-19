@@ -338,6 +338,12 @@ internal sealed partial class SettingsView : UserControl
     /// <summary>页签由左侧原生列表控制，保留 TabPage 与现有页面事件、键盘行为。</summary>
     private sealed class SettingsPages : TabControl
     {
+        public SettingsPages()
+        {
+            // 设置页切换：让 TabControl 自己离屏绘制，减少换页时的逐块刷新
+            DoubleBuffered = true;
+        }
+
         protected override void WndProc(ref Message m)
         {
             // TCM_ADJUSTRECT：内容占满客户区，隐藏原生顶端页签占用的空间。
