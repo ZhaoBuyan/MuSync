@@ -15,6 +15,13 @@ namespace MuSync.Utils;
 /// </summary>
 internal static class ReconnectPolicy
 {
+    /// <summary>短暂连通不能清空连续失败计数，否则连接几秒就断的线路永远不会触发协议回退。</summary>
+    internal static int NextRapidDisconnectCount(int previous, DateTime connectedSinceUtc, DateTime nowUtc)
+    {
+        if (connectedSinceUtc == DateTime.MinValue) return previous;
+        return nowUtc - connectedSinceUtc >= TimeSpan.FromMinutes(1) ? 0 : previous + 1;
+    }
+
     /// <summary>循环在跑但这么久没有任何活动，视为卡死（例如 Connect 阻塞、线程池被占住）。</summary>
     internal const int StallThresholdSeconds = 90;
 

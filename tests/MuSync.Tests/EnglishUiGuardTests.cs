@@ -19,17 +19,20 @@ namespace MuSync.Tests;
 [Collection(LanguageSensitiveCollection.Name)]
 public class EnglishUiGuardTests : IDisposable
 {
-    private readonly int _originalLanguage;
+    private readonly ConfigData _originalSettings;
 
     public EnglishUiGuardTests()
     {
-        _originalLanguage = Configurations.Instance.Settings.Language;
-        Configurations.Instance.Settings.Language = 1;   // English
+        // 用户自定义常驻文案可能含中文；文案翻译检查只使用独立配置，不读取用户内容作断言。
+        _originalSettings = Configurations.Instance.Settings;
+        typeof(Configurations).GetProperty(nameof(Configurations.Settings))!
+            .SetValue(Configurations.Instance, new ConfigData { Language = 1 });
     }
 
     public void Dispose()
     {
-        Configurations.Instance.Settings.Language = _originalLanguage;
+        typeof(Configurations).GetProperty(nameof(Configurations.Settings))!
+            .SetValue(Configurations.Instance, _originalSettings);
     }
 
     /// <summary>任一 CJK 统一表意文字 / 扩展 A / 兼容表意文字 = 英文界面漏中文。</summary>
