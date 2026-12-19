@@ -85,4 +85,19 @@ public class ReleaseNotesTests
         Assert.Contains("支持 emoji", text);
         Assert.Contains("偶发的同步停止", text);
     }
+    [Fact]
+    public void MarkdownLinks_BecomeTheirVisibleText_NotRawMarkdown()
+    {
+        // 0.4.19 的更新日志里有 [@Johnnylov](url)、[PR #4](url)：更新窗是纯文本，不能显示成一串 URL
+        var text = ReleaseNotes.ToPlainText("（贡献者 [@Johnnylov](https://github.com/Johnnylov)，[PR #4](https://github.com/ZhaoBuyan/MuSync/pull/4)）");
+        Assert.Equal("（贡献者 @Johnnylov，PR #4）", text);
+        Assert.DoesNotContain("](", text);
+    }
+
+    [Fact]
+    public void BareUrls_AreLeftAlone()
+    {
+        var text = ReleaseNotes.ToPlainText("欢迎赞助一下：https://github.com/ZhaoBuyan/MuSync#supporting-the-project");
+        Assert.Contains("https://github.com/ZhaoBuyan/MuSync#supporting-the-project", text);
+    }
 }

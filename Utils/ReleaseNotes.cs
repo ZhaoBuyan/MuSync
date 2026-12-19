@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Text.RegularExpressions;
 namespace MuSync.Utils;
 /// <summary>
 /// 更新日志文本处理：GitHub Release 正文是 markdown（标题井号、加粗星号等），
@@ -7,6 +8,7 @@ namespace MuSync.Utils;
 /// </summary>
 internal static class ReleaseNotes
 {
+    private static readonly Regex MarkdownLink = new(@"\[([^\]\r\n]+)\]\(https?://[^)\s]+\)", RegexOptions.Compiled);
     /// <summary>
     /// markdown → 纯文本：
     /// 去掉行首标题井号（`### 新增` → `新增`）与引用符号（`&gt; `）；去掉加粗标记 `**`；
@@ -39,6 +41,8 @@ internal static class ReleaseNotes
                 line = line[2..].TrimStart();
             }
             line = line.Replace("**", "").Replace("`", "");
+            // markdown 链接 [文字](url) → 只留文字（更新窗是纯文本，原样显示会是一串 URL）
+            line = MarkdownLink.Replace(line, "$1");
             builder.Append(line).Append('\n');
         }
         var result = builder.ToString().Trim('\n');

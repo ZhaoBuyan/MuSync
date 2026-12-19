@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -122,8 +122,26 @@ internal sealed class UpdateForm : Form
         };
         closeButton.Click += (_, _) => Close();
 
+        // 更新说明是纯文本（TextBox 不能点链接）—— 在这里单独放一个可点击的赞助入口，
+        // 指向 README 的「支持作者」一节（里面有赞赏码）。
+        var supportLink = new LinkLabel
+        {
+            Name = "SupportLink",
+            AutoSize = true,
+            Text = Loc.L("❤ 喜欢 MuSync？欢迎赞助", "❤ Enjoying MuSync? Sponsor the author"),
+            LinkColor = Theme.Accent,
+            ActiveLinkColor = Theme.Accent,
+            LinkBehavior = LinkBehavior.HoverUnderline,
+        };
+        supportLink.LinkClicked += (_, _) =>
+        {
+            if (!SafeUrl.TryOpenInBrowser(FeedbackLink.SupportUrl, out var error))
+                Logger.Warn($"[Update] 无法打开赞助链接: {error?.Message}");
+        };
+        supportLink.Location = new Point(ClientSize.Width - 20 - supportLink.PreferredWidth, 22);
+
         Controls.AddRange(
-            [title, subtitle, logsBox, _progressBar, _statusLabel, _actionButton, _browserButton, closeButton]);
+            [title, subtitle, supportLink, logsBox, _progressBar, _statusLabel, _actionButton, _browserButton, closeButton]);
         AcceptButton = _actionButton;
         CancelButton = closeButton;
         ActiveControl = closeButton;
