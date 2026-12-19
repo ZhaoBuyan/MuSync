@@ -8,6 +8,8 @@
 
 ## 一、登录：你的账号密码经历了什么
 
+也可以选择「扫码登录」：MuSync 直接向 Steam 申请登录挑战，在本机生成二维码，不向外部图片服务发送挑战链接。用已登录的 Steam 手机应用扫码并核对设备后批准，全程无需向 MuSync 输入密码。刷新、关闭窗口或等待两分钟会结束本次等待；挑战链接与登录令牌不写入日志。批准后的令牌保存仍遵循下方的「记住我」和 DPAPI 规则。
+
 1. 你在登录框输入账号密码（支持 Steam 手机令牌 / 邮箱验证码，与浏览器登录流程一致）
 2. MuSync 通过 **Steam 官方网络协议**（SteamKit2 开源库）**直连 Steam 官方服务器**发起登录。
    密码不经过任何第三方 —— **本项目没有作者服务器，也没有任何中间服务**
@@ -140,6 +142,8 @@
 > it, and how to revoke access. No dodging the risks.
 
 ## 1. Signing in: what happens to your username and password
+
+You can also select **QR sign-in**. MuSync requests a challenge directly from Steam and renders it locally, without sending the challenge URL to an external image service. Scan and approve it in an already signed-in Steam mobile app after checking the device; MuSync needs no password. Refreshing, closing the window, or waiting two minutes ends the pending attempt. Challenge URLs and sign-in tokens are not logged. Token storage follows the **Remember me** and DPAPI rules below.
 
 1. You type your account name and password into the sign-in box (Steam mobile authenticator / email
    code are supported, same flow as signing in through a browser).

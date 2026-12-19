@@ -9,7 +9,7 @@ namespace MuSync;
 /// <summary>开源许可窗口：内嵌展示 MuSync 自身许可（MIT）、第三方组件说明与 LGPL-2.1 全文。</summary>
 internal class LicenseForm : Form
 {
-    /// <summary>读取内嵌许可文本（逻辑名见 MuSync.csproj 的 EmbeddedResource 三项）。</summary>
+    /// <summary>读取内嵌许可文本（逻辑名见 MuSync.csproj 的 EmbeddedResource）。</summary>
     private static string ReadEmbedded(string logicalName)
     {
         try
@@ -51,6 +51,10 @@ internal class LicenseForm : Form
         content.AppendLine(Loc.L("=== 三、GNU LGPL 2.1 全文（SteamKit2 使用）===", "=== 3. GNU LGPL 2.1 full text (used by SteamKit2) ==="));
         content.AppendLine();
         content.AppendLine(ReadEmbedded("MuSync.Licenses.LGPL-2.1"));
+        content.AppendLine();
+        content.AppendLine(Loc.L("=== 四、QRCoder（本地二维码编码，MIT）===", "=== 4. QRCoder (local QR encoding, MIT) ==="));
+        content.AppendLine("https://github.com/Shane32/QRCoder");
+        content.AppendLine(ReadEmbedded("MuSync.Licenses.QRCoder-MIT"));
 
         var textBox = new TextBox
         {
