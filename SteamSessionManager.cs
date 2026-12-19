@@ -177,7 +177,9 @@ internal class SteamSessionManager : IDisposable, ISteamQrLoginSession
                     "MuSync", "cm-serverlist.json");
                 // 包一层：读到非空缓存时报告"刚刷新过"，避免每次 Connect 都去撞不可达的 Steam Directory
                 builder.WithServerListProvider(new MuSync.Utils.CachedServerListProvider(
-                    new FileStorageServerListProvider(serverListCachePath), _cmProbe));
+                    new FileStorageServerListProvider(serverListCachePath), _cmProbe,
+                    // 缓存文件非空 → 首次 Fetch 之前也报"刚刷新"，别让 7 天过期的文件时间戳把连接拖去等 Steam Directory
+                    () => { try { var info = new FileInfo(serverListCachePath); return info.Exists && info.Length > 0; } catch { return false; } }));
             });
             _steamClient = new SteamClient(configuration);
             var client = _steamClient;

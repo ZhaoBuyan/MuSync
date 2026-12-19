@@ -99,4 +99,42 @@ public class CachedServerListProviderTests
         Assert.Equal(1, inner.UpdateCount);
         Assert.Equal(1, inner.FetchCount);
     }
+    // ---------- 首次 Fetch 之前就要挡住 7 天过期的目录拉取（2026-12-20） ----------
+
+    [Fact]
+    public void CachedFileBeforeFirstFetch_ReportsJustRefreshed_SoSteamKitSkipsDirectory()
+    {
+        // SteamKit 在做第一次 Fetch 之前就读 LastServerListRefresh：
+        // 若此时如实返回 7 天前的文件时间，它会去拉 Steam Directory（本机实测每次 88 秒）。
+        var oldFileTime = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var inner = new FakeInner([Record("1.2.3.4:27017")], oldFileTime);
+        var wrapper = new CachedServerListProvider(inner, probe: null, hasCachedServers: () => true);
+
+        var reported = wrapper.LastServerListRefresh;
+        Assert.True(DateTime.UtcNow - reported < TimeSpan.FromMinutes(1),
+            "缓存非空时，首次 Fetch 前也必须报告刚刷新，否则会去等 Steam Directory");
+        Assert.NotEqual(oldFileTime, reported);
+    }
+
+    [Fact]
+    public void EmptyCacheBeforeFirstFetch_KeepsInnerTimestamp()
+    {
+        // 缓存文件为空/不存在 → 不能假装新鲜，得让它正常去拉列表
+        var oldFileTime = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var inner = new FakeInner([], oldFileTime);
+        var wrapper = new CachedServerListProvider(inner, probe: null, hasCachedServers: () => false);
+
+        Assert.Equal(oldFileTime, wrapper.LastServerListRefresh);
+    }
+
+    [Fact]
+    public void CacheCheckThrowing_FallsBackToInnerTimestamp()
+    {
+        var oldFileTime = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var inner = new FakeInner([Record("1.2.3.4:27017")], oldFileTime);
+        var wrapper = new CachedServerListProvider(inner, probe: null, hasCachedServers: () => throw new System.IO.IOException("x"));
+
+        // 检查文件出异常不能让属性抛出（SteamKit 在连接路径上直接读它）
+        Assert.Equal(oldFileTime, wrapper.LastServerListRefresh);
+    }
 }
