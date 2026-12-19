@@ -930,6 +930,27 @@ internal class SteamSessionManager : IDisposable, ISteamQrLoginSession
     /// ② 已有登录流程在跑 → 不再重复发起，记一行日志说明。
     /// </para>
     /// </summary>
+
+    /// <summary>
+    /// 退出登录（不退出程序）：忘掉内存里的凭据并让 Steam 会话下线。
+    /// 磁盘上的凭据由调用方清掉（设置页 → 退出登录）。
+    /// <para>
+    /// 以前设置页确认后直接 Application.Exit()：用户只是想换个账号，却得把程序关掉重开。
+    /// </para>
+    /// </summary>
+    public void SignOut()
+    {
+        _inMemoryRefreshToken = "";
+        Username = null;
+        IsLoggedOn = false;
+        TokenLoginRejected = false;
+        _reconnectPending = false;   // 别再拿旧的内存令牌自动重登
+        _lastLogOnDetails = null;
+        _lastLogOnResult = null;
+        try { _steamUser?.LogOff(); } catch (Exception) { }
+        Logger.Info("[SteamSession] 已退出登录（会话已下线，程序继续运行）");
+    }
+
     public async Task<bool> LoginWithTokenAsync(string username, string refreshToken)
     {
         // ① 已经是登录态：没必要再登一次（再登一次服务器会回 LogonSessionReplaced，把现有会话顶掉）

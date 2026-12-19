@@ -2717,7 +2717,7 @@ internal sealed partial class SettingsView : UserControl
     private void LogoutButton_Click(object? sender, EventArgs e)
     {
         var result = MessageBox.Show(
-            Loc.L("确定要退出登录吗？\n退出后需要重新打开程序并输入 Steam 账号密码。", "Sign out?\nYou'll need to reopen the app and enter your Steam account and password again."),
+            Loc.L("确定要退出登录吗？\n退出后保留在本页，可随时重新登录。", "Sign out?\nYou'll stay in the app and can sign in again at any time."),
             Loc.L("退出登录", "Sign out"), MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (result != DialogResult.Yes) return;
         var settings = Configurations.Instance.Settings;
@@ -2725,9 +2725,11 @@ internal sealed partial class SettingsView : UserControl
         settings.SteamRefreshToken = "";
         settings.SteamGuardData = "";
         Configurations.Instance.Save();
-        Application.Exit();
+        // 只退出登录、不退出程序：清掉会话（让 Steam 下线）后留在设置页，可以立刻重新登录
+        Program.GetSessionManager()?.SignOut();
+        Program.GetRpcManager()?.RequestStateRefresh();
+        UpdateAccountStatus();
     }
-
     private void LoginButton_Click(object? sender, EventArgs e)
     {
         var session = Program.GetSessionManager();
