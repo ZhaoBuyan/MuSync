@@ -75,6 +75,7 @@
         <EmbeddedResource Include="THIRD-PARTY-NOTICES.md" LogicalName="MuSync.Licenses.THIRD-PARTY-NOTICES" />
         <EmbeddedResource Include="licenses\LGPL-2.1.txt" LogicalName="MuSync.Licenses.LGPL-2.1" />
         <EmbeddedResource Include="licenses\QRCoder-MIT.txt" LogicalName="MuSync.Licenses.QRCoder-MIT" />
+        <EmbeddedResource Include="docs\donate.jpg" LogicalName="MuSync.Images.Donate" />
     </ItemGroup>
 
     <!-- reference-yySync 仅为对照参考，不参与编译 -->

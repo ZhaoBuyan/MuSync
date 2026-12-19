@@ -1306,12 +1306,38 @@ internal sealed partial class SettingsView : UserControl
         var licenseLabel = new Label
         {
             Location = new Point(16, 336),
-            Size = new Size(620, 130),
+            Size = new Size(440, 160),
             ForeColor = Theme.Muted,
             Font = Theme.Caption,
             Text = Loc.L("作者：ZhaoBuyan ｜ 本项目以 MIT 协议开源发布。\n基于开源项目构建，感谢原作者与贡献者。第三方声明见「开源许可」。\n\n洛雪音乐用户请注意：请在 洛雪音乐 → 设置 → 开放API 中「启用开放API服务」，\n并允许来自局域网的访问。", "By ZhaoBuyan | Open source under the MIT license.\nBuilt on open-source projects. Thanks to the original authors and contributors; see Licenses for third-party credits.\n\nLX Music users: enable \"Open API service\" in LX Music → Settings → Open API, and allow LAN access.")
         };
 
+        // 关于页右侧空白：赞赏码（微信扫码）。图片内嵌在程序里，不联网。
+        var donateQr = new PictureBox
+        {
+            Name = "DonateQr",
+            Location = new Point(470, 136),
+            Size = new Size(220, 220),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.White,
+            TabStop = false,
+            AccessibleName = Loc.L("赞赏码", "Donation QR code"),
+        };
+        try
+        {
+            using var donateStream = typeof(SettingsView).Assembly.GetManifestResourceStream("MuSync.Images.Donate");
+            if (donateStream != null)
+            {
+                using var full = new Bitmap(donateStream);
+                donateQr.Image = new Bitmap(full);   // 整张卡片（图上有字），不裁
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"[UI] 赞赏码图片加载失败: {ex.Message}");
+        }
+        donateQr.Disposed += (_, _) => donateQr.Image?.Dispose();
+        page.Controls.Add(donateQr);
         page.Controls.AddRange([title, subtitle, _aboutVersionLabel, repoButton, releaseButton, checkUpdateButton, licenseButton, _updateNoticeLabel, licenseLabel]);
         RefreshUpdateNotice();
         return page;
