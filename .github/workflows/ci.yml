@@ -35,6 +35,16 @@ jobs:
       - name: Publish Lite (framework-dependent, single file)
         run: dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:MuSyncEdition=lite -o publish-lite
 
+      - name: Publish Windows compatibility edition (CET opt-out)
+        run: dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:MuSyncEdition=compat -o publish-compat
+
+      - name: Verify CET flags in published executables
+        shell: pwsh
+        run: |
+          ./tools/Test-CetCompatibility.ps1 -Path publish/MuSync.exe -Expected enabled
+          ./tools/Test-CetCompatibility.ps1 -Path publish-lite/MuSync.exe -Expected enabled
+          ./tools/Test-CetCompatibility.ps1 -Path publish-compat/MuSync.exe -Expected disabled
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -51,6 +61,17 @@ jobs:
 
       - name: Publish Setup payload (self-contained, edition=setup)
         run: dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:MuSyncEdition=setup -o setup-payload
+
+      - name: Verify CET flag in installer payload
+        shell: pwsh
+        run: ./tools/Test-CetCompatibility.ps1 -Path setup-payload/MuSync.exe -Expected enabled
+
+      - name: Upload Windows compatibility artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuSync-win-x64-compat
+          path: publish-compat/
+          if-no-files-found: error
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -94,9 +115,15 @@ jobs:
           name: MuSync-win-x64-setup
           path: dist-setup
 
-      - name: Merge lite & installer into dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: MuSync-win-x64-compat
+          path: dist-compat
+
+      - name: Merge lite, compatibility & installer into dist
         run: |
           mv dist-lite/MuSync.exe dist/MuSync-lite.exe
+          mv dist-compat/MuSync.exe dist/MuSync-compat.exe
           mv dist-setup/MuSync-Setup.exe dist/MuSync-Setup.exe
           # 许可证随包：Release 资产里也要有（只下 exe 的人也能在同一页拿到）
           cp LICENSE THIRD-PARTY-NOTICES.md dist/
@@ -137,7 +164,7 @@ jobs:
           #    直接重定向会把星号带进 SHA256SUMS.txt 和 Release 表格里。
           (
             cd dist
-            for f in MuSync.exe MuSync-lite.exe MuSync-Setup.exe MuSync-Browser-Extension.zip; do
+            for f in MuSync.exe MuSync-lite.exe MuSync-compat.exe MuSync-Setup.exe MuSync-Browser-Extension.zip; do
               printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"
             done > SHA256SUMS.txt
           )

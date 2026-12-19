@@ -5,6 +5,7 @@ obj/
 publish/
 publish-sc/
 publish-lite/
+publish-compat/
 publish-setup/
 setup-payload/
 dist-setup/

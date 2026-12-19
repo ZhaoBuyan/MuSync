@@ -155,6 +155,62 @@ public class UpdateCheckerTests
         Assert.Null(UpdateChecker.SelectAsset([Asset("MuSync-lite.exe")], "full", "MuSync-lite.exe"));
     }
 
+    [Theory]
+    [InlineData("MuSync-compat.exe")]
+    [InlineData("MuSync.exe")]
+    [InlineData("我的音乐.exe")]
+    public void SelectAsset_CompatibilityEdition_KeepsCompatibilityAfterRename(string exeName)
+    {
+        var assets = new[] { Asset("MuSync.exe"), Asset("MuSync-lite.exe"),
+            Asset("MuSync-Setup.exe"), Asset("MuSync-compat.exe") };
+
+        Assert.Equal("MuSync-compat.exe", UpdateChecker.SelectAsset(assets, "compat", exeName)?.Name);
+    }
+
+    [Fact]
+    public void SelectAsset_CompatibilityEdition_MissingPackage_DoesNotRestoreCet()
+    {
+        var assets = new[] { Asset("MuSync.exe"), Asset("MuSync-lite.exe"), Asset("MuSync-Setup.exe") };
+
+        Assert.Null(UpdateChecker.SelectAsset(assets, "compat", "MuSync.exe"));
+    }
+
+    [Theory]
+    [InlineData("full", "MuSync.exe")]
+    [InlineData("lite", "MuSync-lite.exe")]
+    [InlineData("setup", "MuSync-Setup.exe")]
+    public void SelectAsset_StandardEdition_PrefersOwnPackageOverCompatibility(string edition, string expected)
+    {
+        var assets = new[] { Asset("MuSync-compat.exe"), Asset("MuSync.exe"),
+            Asset("MuSync-lite.exe"), Asset("MuSync-Setup.exe") };
+
+        Assert.Equal(expected, UpdateChecker.SelectAsset(assets, edition, "MuSync-compat.exe")?.Name);
+    }
+
+    [Theory]
+    [InlineData("full")]
+    [InlineData("lite")]
+    [InlineData("setup")]
+    public void SelectAsset_StandardEdition_DoesNotDisableCetAsFallback(string edition)
+    {
+        Assert.Null(UpdateChecker.SelectAsset([Asset("MuSync-compat.exe")], edition, "MuSync-compat.exe"));
+    }
+
+    [Fact]
+    public void SelectAsset_LiteFallback_SkipsCompatibilityPackage()
+    {
+        var assets = new[] { Asset("MuSync-compat.exe"), Asset("MuSync.exe") };
+
+        Assert.Equal("MuSync.exe", UpdateChecker.SelectAsset(assets, "lite", "MuSync-compat.exe")?.Name);
+    }
+
+    [Fact]
+    public void CompatibilityEdition_IsRecognizedCaseInsensitively()
+    {
+        Assert.Equal("compat", UpdateChecker.NormalizeEdition("COMPAT"));
+        Assert.Equal("compat", UpdateChecker.GetAssetEdition("MuSync-COMPAT.exe"));
+    }
+
     [Fact]
     public void SelectAsset_NoExeAssets_ReturnsNull()
     {
@@ -176,6 +232,7 @@ public class UpdateDownloaderTests
     [Theory]
     [InlineData("MuSync-v0.2.1.exe", "0.2.1")]
     [InlineData("MuSync-lite-v0.2.1.exe", "0.2.1")]
+    [InlineData("MuSync-compat-v0.4.19.exe", "0.4.19")]
     [InlineData("MuSync-v0.2.10.exe", "0.2.10")]
     [InlineData("MuSync-v1.0.0.exe", "1.0.0")]
     public void TryParsePackageVersion_ValidNames(string fileName, string expected)

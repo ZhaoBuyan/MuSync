@@ -24,6 +24,10 @@
         <!-- 发行形态：full=自包含完整版；lite=框架依赖版（发布时 SelfContained=false 自动标记，也可 -p:MuSyncEdition= 显式指定） -->
         <MuSyncEdition Condition="'$(MuSyncEdition)' == '' and '$(SelfContained)' == 'false'">lite</MuSyncEdition>
         <MuSyncEdition Condition="'$(MuSyncEdition)' == ''">full</MuSyncEdition>
+        <!-- 旧版 Windows 的 CET 支持不完整时，.NET 会在 Main 之前终止，无法在程序内兜底。
+             仅显式选择 compat 发行形态时关闭 CET；普通发行包保留 SDK 默认的硬件栈保护。
+             平台依据：https://github.com/dotnet/runtime/issues/108589 -->
+        <CETCompat Condition="'$(MuSyncEdition)' == 'compat'">false</CETCompat>
         <Description>MuSync - 把音乐与程序状态同步到 Steam</Description>
 
 

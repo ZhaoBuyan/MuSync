@@ -144,11 +144,13 @@ Rice Field ❤92                                                   ← plus a cu
 
 > **Which edition?** We recommend **MuSync.exe** (full edition) — a portable single file, just double-click; **MuSync-Setup.exe** (installer edition) suits people who want zero maintenance — new versions auto-update with one click and no manual file replacement; **MuSync-lite.exe** is smaller but requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). All three editions are functionally identical and share the same config & login.
 
-Upgrading: the app checks for updates automatically — for the full/lite editions, download then click "Exit & open folder" and drag to replace; for the installer edition, click "Update now" and it's done.
+**Windows compatibility edition, `MuSync-compat.exe`**: only for older Windows builds that exit at startup because CET support is incomplete (see FAQ). This self-contained portable edition shares the same config and login. It opts only its own executable out of CET hardware-enforced stack protection, without changing Windows security settings. Other editions retain CET; installing Windows updates and using a standard edition is preferred.
+
+Upgrading: the app checks for updates automatically — for the full/lite/compatibility editions, download then click "Exit & open folder" and drag to replace; for the installer edition, click "Update now" and it's done. The compatibility edition only selects compatibility updates. If one is missing, it asks you to visit the release page instead of switching to a potentially unlaunchable standard build. Standard editions never fall back to the compatibility build.
 
 ### Verifying a download (optional)
 
-Every release page lists the **SHA-256** of all three artifacts, and ships a `SHA256SUMS.txt` alongside them. After downloading you can confirm the file is intact and matches what was published:
+Every release page lists the **SHA-256** of the artifacts, and ships a `SHA256SUMS.txt` alongside them. After downloading you can confirm the file is intact and matches what was published:
 
 ```powershell
 Get-FileHash .\MuSync.exe -Algorithm SHA256
@@ -163,6 +165,10 @@ Get-FileHash .\MuSync.exe -Algorithm SHA256
 
 - **Forgot your password?**
   Select **QR sign-in** and approve the scan in an already signed-in Steam mobile app. QR images are generated locally; refreshing or closing the window cancels the pending attempt. The sign-in token is saved with encryption only when **Remember me** is checked. If your phone is also signed out, recover your account through Steam first.
+- **No window or log after double-clicking; CET startup error**
+  Some older Windows 10 patch levels cause .NET to exit with `Your Windows doesn't fully support CET`; Event Viewer may show `0x80131506`.
+  Install Windows updates first. If that is not currently possible, manually choose `MuSync-compat.exe`. It disables CET hardware-enforced stack protection for this executable, an explicit security trade-off rather than a general fix for every startup crash.
+  References: [Microsoft issue](https://github.com/dotnet/runtime/issues/108589), [CET compatibility guidance](https://learn.microsoft.com/dotnet/core/compatibility/interop/9.0/cet-support).
 
 - **Sign-in keeps failing / "Server busy" (TryAnotherCM)**
   This is Steam's risk control reacting to a "new device + network environment change" — it usually clears up within minutes (MuSync automatically switches servers and retries, up to 4 rounds). If it happens often: turn off Steam network tools such as Steam++ (Watt Toolkit) and retry; if you use an accelerator, try to keep the same node.
@@ -245,7 +251,7 @@ dotnet publish MuSync.csproj -c Release -r win-x64 --self-contained true -p:Publ
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
-CI (on `main` push / `v*` tag) builds three artifacts: `MuSync.exe` (portable, full edition), `MuSync-lite.exe` (lightweight, requires .NET 10 runtime), and `MuSync-Setup.exe` (installer edition).
+CI (on `main` push / `v*` tag) builds four artifacts: `MuSync.exe` (portable, full edition), `MuSync-lite.exe` (lightweight, requires .NET 10 runtime), `MuSync-compat.exe` (older Windows CET compatibility edition), and `MuSync-Setup.exe` (installer edition).
 
 Before changing code, read [docs/STANDARDS.md](docs/STANDARDS.md) (comment conventions, testing requirements, where docs live, release flow).
 
