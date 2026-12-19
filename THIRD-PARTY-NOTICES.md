@@ -74,6 +74,14 @@ MuSync 的代码与设计大量借鉴/沿用了以下开源项目，特此致谢
 > 许可证全文随包提供：`licenses/LGPL-2.1.txt`；程序内「设置 → 关于 → 开源许可」亦可查看
 > 许可证全文出处：https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
 
+## QRCoder
+
+> 本机生成 Steam 登录二维码（扫码登录）：https://github.com/Shane32/QRCoder
+>
+> 许可证：**MIT**
+> 版权：Copyright (c) 2013-2025 Raffael Herrmann；Copyright (c) 2024-2025 Shane Krueger
+> 版本：QRCoder 1.9.0（NuGet）
+> 许可证全文随包提供：`licenses/QRCoder-MIT.txt`；程序内「设置 → 关于 → 开源许可」亦可查看
 ## 传递依赖（随发布物一起分发）
 
 以下组件由上面列出的依赖自动引入，版本为构建时实际解析到的版本：

@@ -261,11 +261,12 @@ Before changing code, read [docs/STANDARDS.md](docs/STANDARDS.md) (comment conve
 MuSync.csproj                  # main app (WinForms)
 Program.cs                     # entry point / tray / update checks
 MainForm.cs                    # main window
-SettingsForm.cs                # settings dialog (single window, tabs)
+SettingsView.cs                 # embedded settings pages (in-window navigation)
 FormatBlockEditorForm.cs       # block editor
 BackgroundCropForm.cs          # background image crop window
 UpdateForm.cs                  # update dialog (download / open release page)
 SteamLoginForm.cs              # Steam sign-in window
+SteamQrLoginForm.cs            # Steam QR sign-in window
 LicenseForm.cs                 # open-source licence viewer
 RpcManager.cs                  # state arbitration and push (sync loop)
 SteamSessionManager.cs         # Steam connection and sign-in

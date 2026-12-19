@@ -254,11 +254,12 @@ CI（`main` push / `v*` tag）自动构建四个产物：`MuSync.exe`（免安�
 MuSync.csproj                  # 主程序（WinForms）
 Program.cs                     # 入口 / 托盘 / 更新检查
 MainForm.cs                    # 主界面
-SettingsForm.cs                # 设置窗口（单窗多页）
+SettingsView.cs                 # 设置页（主窗口内嵌）
 FormatBlockEditorForm.cs       # 积木编辑器
 BackgroundCropForm.cs          # 背景图裁剪窗口
 UpdateForm.cs                  # 更新窗口（下载 / 跳转发布页）
 SteamLoginForm.cs              # Steam 登录窗口
+SteamQrLoginForm.cs            # Steam 扫码登录窗口
 LicenseForm.cs                 # 开源许可展示窗口
 RpcManager.cs                  # 状态仲裁与推送（同步主循环）
 SteamSessionManager.cs         # Steam 连接与登录
