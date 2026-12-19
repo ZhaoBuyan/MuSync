@@ -65,7 +65,7 @@ public class SteamConnectionLifetimeTests
         using var session = new SteamSessionManager();
         Initialize(session, ProtocolTypes.Tcp);
         var method = typeof(SteamSessionManager).GetMethod("WaitForLogOnResultAsync", Private)!;
-        var wait = (Task)method.Invoke(session, [new SteamUser.LogOnDetails(), 20])!;
+        var wait = (Task)method.Invoke(session, [new SteamUser.LogOnDetails(), 20, CancellationToken.None])!;
         Initialize(session, ProtocolTypes.WebSocket);
         typeof(SteamSessionManager).GetProperty(nameof(SteamSessionManager.IsLoggedOn))!.SetValue(session, true);
         try
@@ -98,7 +98,7 @@ public class SteamConnectionLifetimeTests
         typeof(SteamSessionManager).GetField("_lastLogOnDetails", Private)!.SetValue(session, details);
         typeof(SteamSessionManager).GetField("_cmRetryDetails", Private)!.SetValue(session, details);
         typeof(SteamSessionManager).GetField("_cmRetryScheduled", Private)!.SetValue(session, 1);
-        var wait = (Task)typeof(SteamSessionManager).GetMethod("WaitForLogOnResultAsync", Private)!.Invoke(session, [details, 20])!;
+        var wait = (Task)typeof(SteamSessionManager).GetMethod("WaitForLogOnResultAsync", Private)!.Invoke(session, [details, 20, CancellationToken.None])!;
         var version = typeof(SteamSessionManager).GetField("_connectionVersion", Private)!;
         version.SetValue(session, (int)version.GetValue(session)! + 1);
         await Task.Delay(1100);
